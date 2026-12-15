@@ -101,12 +101,13 @@ def build_prompt(
         if lang == "zh":
             return (
                 f"orchestrate 请先读取 {handoff_path}（如有切分支等前置步骤先在主工作区完成），"
-                "按文档拆分通过 task 并行调度子 Agent 完成各切片修改；"
+                "按文档拆分通过 task 并行调度子 Agent 完成各切片修改（将各切片的修改要求、测试范围与项目约束摘入 context）；"
                 f"全部子 Agent 完成后由你统一运行验证命令，并将汇总摘要写入 {result_path}"
             )
         return (
             f"orchestrate Read {handoff_path} first (complete any branch/setup prerequisites in the main "
-            "workspace first), then decompose and dispatch parallel task subagents per slice as specified; "
+            "workspace first), then decompose and dispatch parallel task subagents per slice as specified "
+            "(pass each slice's requirements, test scope, and repo constraints in context); "
             f"once all subagents finish, run the verification commands yourself and write a concise summary to {result_path}"
         )
 
@@ -124,15 +125,15 @@ def build_prompt(
         agent = f"{clean_tag} 子 Agent" if tag else "task 子 Agent"
         return (
             f"请先读取 {handoff_path}（如有切分支等前置步骤先在主工作区完成），"
-            f"然后通过 task 工具将代码与单测修改委派给 {agent} 执行（将文档中的修改要求与项目约束摘入 context）；"
+            f"然后通过 task 工具按文档规格将修改委派给 {agent} 执行（将文档中的修改要求、测试范围与项目约束摘入 context）；"
             f"子 Agent 完成后由你按文档运行验证命令，并将变更与验证摘要写入 {result_path}"
         )
     agent = f"the {clean_tag} subagent" if tag else "a task subagent"
     return (
         f"Read {handoff_path} first (complete any branch/setup prerequisites in the main workspace first), "
-        f"then delegate the code and unit-test changes to {agent} via the task tool (pass the file's requirements "
-        "and repo constraints in context); once the subagent finishes, run the verification commands yourself "
-        f"and write a concise summary to {result_path}"
+        f"then delegate the specified changes to {agent} via the task tool (pass the file's requirements, "
+        "test scope, and repo constraints in context); once the subagent finishes, run the verification commands "
+        f"yourself and write a concise summary to {result_path}"
     )
 
 

@@ -538,23 +538,24 @@ class DispatchLogicTests(unittest.TestCase):
         result = "/tmp/handoff-result-my-app.md"
         default_zh = (
             "请先读取 /tmp/handoff-my-app.md（如有切分支等前置步骤先在主工作区完成），"
-            "然后通过 task 工具将代码与单测修改委派给 task 子 Agent 执行（将文档中的修改要求与项目约束摘入 context）；"
+            "然后通过 task 工具按文档规格将修改委派给 task 子 Agent 执行（将文档中的修改要求、测试范围与项目约束摘入 context）；"
             "子 Agent 完成后由你按文档运行验证命令，并将变更与验证摘要写入 /tmp/handoff-result-my-app.md"
         )
         default_en = (
             "Read /tmp/handoff-my-app.md first (complete any branch/setup prerequisites in the main workspace first), "
-            "then delegate the code and unit-test changes to a task subagent via the task tool (pass the file's requirements "
-            "and repo constraints in context); once the subagent finishes, run the verification commands yourself and write "
-            "a concise summary to /tmp/handoff-result-my-app.md"
+            "then delegate the specified changes to a task subagent via the task tool (pass the file's requirements, "
+            "test scope, and repo constraints in context); once the subagent finishes, run the verification commands "
+            "yourself and write a concise summary to /tmp/handoff-result-my-app.md"
         )
         orchestrate_zh = (
             "orchestrate 请先读取 /tmp/handoff-my-app.md（如有切分支等前置步骤先在主工作区完成），"
-            "按文档拆分通过 task 并行调度子 Agent 完成各切片修改；"
+            "按文档拆分通过 task 并行调度子 Agent 完成各切片修改（将各切片的修改要求、测试范围与项目约束摘入 context）；"
             "全部子 Agent 完成后由你统一运行验证命令，并将汇总摘要写入 /tmp/handoff-result-my-app.md"
         )
         orchestrate_en = (
             "orchestrate Read /tmp/handoff-my-app.md first (complete any branch/setup prerequisites in the main workspace "
-            "first), then decompose and dispatch parallel task subagents per slice as specified; once all subagents finish, "
+            "first), then decompose and dispatch parallel task subagents per slice as specified (pass each slice's "
+            "requirements, test scope, and repo constraints in context); once all subagents finish, "
             "run the verification commands yourself and write a concise summary to /tmp/handoff-result-my-app.md"
         )
         cases = (
