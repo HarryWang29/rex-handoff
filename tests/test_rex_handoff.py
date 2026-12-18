@@ -20,6 +20,7 @@ sys.path.insert(0, str(SCRIPTS))
 import dispatch_handoff as dispatch
 import rex_auto_title as titles
 import rex_common as rex
+import tern_common as tern
 
 
 REX_BLOCK_ENV = {"REX_BLOCK": "source-id"}
@@ -37,6 +38,27 @@ OMP = {
     "ancestors": [{"name": "zsh"}, {"name": "login"}],
     "child": {"name": "login"},
 }
+TERN_SOURCE = {"id": "source-id", "live": True, "exited": None, "cwd": "/projects/my-app"}
+TERN_IDLE_PROCESS = {"foreground": {"name": "zsh", "pid": 100}, "child": {"pid": 100}}
+
+
+def tern_omp_process(cwd: str) -> dict:
+    return {
+        "foreground": {
+            "name": "19.8.2",
+            "argv": ["/Applications/Tern.app/omp/bin/omp", "run"],
+            "cwd": cwd,
+        }
+    }
+
+
+def tern_info(
+    blocks: list[dict], panes: list[dict] | None = None, session_id: object = "session-id"
+) -> dict:
+    return {
+        "sessions": [{"id": session_id, "tabs": [{"id": "tab-id", "blocks": blocks}]}],
+        "panes": panes or [],
+    }
 
 
 def rex_session(*extra_blocks: dict, label: str = "quiet-meadow", window_label: str = "Window 4ea630") -> dict:
@@ -135,6 +157,76 @@ class FindRexTests(MockedTestCase):
     def test_spotlight_timeout_returns_unavailable(self) -> None:
         self.spotlight.side_effect = subprocess.TimeoutExpired("mdfind", 1.5)
         self.assertIsNone(rex.find_rex_bin({}))
+
+
+class FindTernTests(MockedTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = Path("/home/developer")
+        self.macos = self.contexts.enter_context(patch.object(tern, "is_macos", return_value=True))
+        self.which = self.contexts.enter_context(patch.object(tern.shutil, "which", return_value=None))
+        self.executable = self.contexts.enter_context(patch.object(tern, "executable_path", return_value=None))
+        self.contexts.enter_context(patch.object(Path, "home", return_value=self.home))
+
+    def test_tern_exe_precedes_path_and_macos_apps(self) -> None:
+        self.executable.return_value = "/injected/bin/tern"
+        self.which.return_value = "/from-path/tern"
+        self.assertEqual(
+            tern.find_tern_bin({"TERN_EXE": "/injected/bin/tern", "PATH": "/from-path"}),
+            "/injected/bin/tern",
+        )
+        self.executable.assert_called_once_with(Path("/injected/bin/tern"))
+        self.which.assert_not_called()
+
+    def test_path_precedes_macos_app_bundles(self) -> None:
+        self.which.return_value = "/from-path/tern"
+        self.assertEqual(tern.find_tern_bin({"PATH": "/from-path"}), "/from-path/tern")
+        self.which.assert_called_once_with("tern", path="/from-path")
+        self.executable.assert_not_called()
+
+    def test_macos_app_bundle_order_is_standard_then_user(self) -> None:
+        binaries = [
+            Path("/Applications/Tern.app/Contents/MacOS/tern"),
+            self.home / "Applications/Tern.app/Contents/MacOS/tern",
+        ]
+        for index, binary in enumerate(binaries):
+            with self.subTest(binary=binary):
+                self.executable.reset_mock()
+                self.executable.side_effect = lambda path: str(path) if path == binary else None
+                self.assertEqual(tern.find_tern_bin({}), str(binary))
+                self.assertEqual(self.executable.call_args_list, [call(p) for p in binaries[:index + 1]])
+
+    def test_non_macos_uses_exe_and_path_without_probing_apps(self) -> None:
+        self.macos.return_value = False
+        self.executable.side_effect = lambda path: "/custom/tern" if path == Path("/custom/tern") else None
+        self.assertEqual(tern.find_tern_bin({"TERN_EXE": "/custom/tern"}), "/custom/tern")
+        self.executable.assert_called_once_with(Path("/custom/tern"))
+        self.executable.reset_mock()
+        self.executable.side_effect = None
+        self.executable.return_value = None
+        self.which.return_value = "/from-path/tern"
+        self.assertEqual(tern.find_tern_bin({"PATH": "/from-path"}), "/from-path/tern")
+        self.executable.assert_not_called()
+        self.which.return_value = None
+        self.assertIsNone(tern.find_tern_bin({}))
+        self.executable.assert_not_called()
+
+
+class TernCommonTests(unittest.TestCase):
+    def test_tab_and_pane_lookups_match_numeric_and_string_ids(self) -> None:
+        session = {"id": 7, "tabs": [{"id": "tab-1", "blocks": [{"id": 3}, {"id": "4"}]}]}
+        tab = session["tabs"][0]
+        pane_a = {"pane": 3, "cwd": "/projects/a"}
+        pane_b = {"pane": "4", "cwd": "/projects/b"}
+        info = {"sessions": [session], "panes": [pane_a, pane_b]}
+        for pane_id, expected_pane in (
+            (3, pane_a), ("3", pane_a), ("4", pane_b), (4, pane_b),
+        ):
+            with self.subTest(pane_id=pane_id):
+                self.assertEqual(tern.locate_tab_for_pane(info, pane_id), (session, tab))
+                self.assertEqual(tern.get_pane_info(info, pane_id), expected_pane)
+        self.assertEqual(tern.locate_tab_for_pane(info, "missing"), (None, None))
+        self.assertIsNone(tern.get_pane_info(info, "missing"))
 
 
 class RexCliTests(unittest.TestCase):
@@ -480,6 +572,28 @@ class HookTests(unittest.TestCase):
             for retry in (0, 0, 5)
         ])
 
+    def test_hooks_are_inert_in_tern_even_with_inherited_rex_block(self) -> None:
+        for env in (
+            {"TERM_PROGRAM": "tern"},
+            {"TERM_PROGRAM": " Tern ", **REX_ENV},
+        ):
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True), patch.object(
+                titles, "is_macos", return_value=True,
+            ), patch.object(titles, "find_rex_bin") as find, patch.object(
+                titles, "start_background_sync",
+            ) as spawn, patch.object(titles, "inspect_session_for_block") as inspect, patch.object(
+                titles, "run_rex",
+            ) as rename:
+                self.assertEqual(self.run_hook("agy-session-start"), {})
+                self.assertEqual(self.run_hook("agy-pre-invocation"), {})
+                self.assertEqual(self.run_hook("agy-stop"), {"decision": "stop"})
+                titles.sync_agy_title_bg("my-conversation", "/projects/my-app")
+                titles.sync_shell_cwd("/projects/my-app")
+                find.assert_not_called()
+                spawn.assert_not_called()
+                inspect.assert_not_called()
+                rename.assert_not_called()
+
     def test_print_zsh_hook_targets_absolute_script_and_initializes_current_directory(self) -> None:
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(titles.main(["print-zsh-hook"]), 0)
@@ -489,6 +603,340 @@ class HookTests(unittest.TestCase):
         self.assertIn(f"python3 {shlex.quote(str(SCRIPTS / 'rex_auto_title.py'))} shell-cwd \"$PWD\"", hook)
         self.assertIn("add-zsh-hook chpwd _rex_handoff_chpwd", hook)
         self.assertTrue(hook.endswith("\n_rex_handoff_chpwd\n"))
+
+
+class BackendDetectionTests(unittest.TestCase):
+    def test_backend_detection_and_disambiguation(self) -> None:
+        cases = (
+            ({"TERN_PANE": "pane"}, "tern"),
+            ({"REX_BLOCK": "block"}, "rex"),
+            ({"TERN_PANE": "pane", "REX_BLOCK": "block"}, "tern"),
+            ({"TERN_PANE": "pane", "REX_BLOCK": "block", "TERM_PROGRAM": "Tern"}, "tern"),
+            ({"TERN_PANE": "pane", "REX_BLOCK": "block", "TERM_PROGRAM": "Rex"}, "rex"),
+            ({"TERM_PROGRAM": "tern"}, "tern"),
+            ({"TERM_PROGRAM": "rex"}, "rex"),
+            ({"TERM_PROGRAM": "vscode"}, None),
+            ({}, None),
+        )
+        for env, expected in cases:
+            with self.subTest(env=env):
+                self.assertEqual(dispatch.detect_backend(env), expected)
+
+
+class DispatchTernTests(MockedTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.contexts.enter_context(patch.dict(
+            os.environ, {"TERN_PANE": "source-id", "TERM_PROGRAM": "Tern"}, clear=True,
+        ))
+        self.find = self.contexts.enter_context(patch.object(dispatch, "find_tern_bin", return_value="/tools/tern"))
+        self.inspect = self.contexts.enter_context(patch.object(dispatch, "inspect_tern"))
+        self.process = self.contexts.enter_context(patch.object(dispatch, "get_pane_process"))
+        self.run = self.contexts.enter_context(patch.object(dispatch, "run_tern"))
+        self.run_json = self.contexts.enter_context(patch.object(dispatch, "run_tern_json"))
+        self.wait = self.contexts.enter_context(patch.object(dispatch, "wait_for_tern_omp"))
+        self.sleep = self.contexts.enter_context(patch.object(dispatch.time, "sleep"))
+        self.cwd = "/projects/my-app"
+        self.prompt = "Read the handoff."
+
+    def test_running_omp_matches_cwd_or_parent_child_and_detects_session_file_or_argv(self) -> None:
+        cases = (
+            ("session-file", "/projects/my-app", "/projects/my-app"),
+            ("session-file", "/projects/my-app/src", "/projects/my-app"),
+            ("session-file", "/projects/my-app", "/projects/my-app/src"),
+            ("argv", "/projects/my-app", "/projects/my-app"),
+            ("argv", "/projects/my-app/src", "/projects/my-app"),
+            ("argv", "/projects/my-app", "/projects/my-app/src"),
+        )
+        for mode, cwd, pane_cwd in cases:
+            with self.subTest(mode=mode, cwd=cwd, pane_cwd=pane_cwd):
+                peer = {"id": "peer-id", "live": True, "exited": None}
+                omp = {"id": "omp-id", "live": True, "exited": None, "cwd": "/projects/fallback"}
+                pane_info = {"pane": "omp-id", "cwd": pane_cwd}
+                if mode == "session-file":
+                    pane_info["omp_session_file"] = "/tmp/omp-session.json"
+                    omp_process = {}
+                else:
+                    omp_process = tern_omp_process(pane_cwd)
+                self.inspect.return_value = tern_info(
+                    [TERN_SOURCE, peer, omp],
+                    [{"pane": "source-id", "cwd": cwd}, pane_info],
+                )
+                self.process.side_effect = [TERN_IDLE_PROCESS, omp_process]
+                self.run.reset_mock()
+                result = dispatch.dispatch_handoff(cwd, self.prompt)
+                self.assertEqual(result["backend"], "tern")
+                self.assertEqual((result["method"], result["block_id"]), ("reuse-omp", "omp-id"))
+                self.assertEqual(self.run.call_args_list, [
+                    call("/tools/tern", ["send", "omp-id", "paste", self.prompt]),
+                ])
+                self.wait.assert_not_called()
+                self.run_json.assert_not_called()
+
+    def test_first_running_omp_is_used_when_no_cwd_matches(self) -> None:
+        omp_one = {"id": "omp-one", "live": True, "exited": None}
+        omp_two = {"id": "omp-two", "live": True, "exited": None}
+        self.inspect.return_value = tern_info(
+            [TERN_SOURCE, omp_one, omp_two],
+            [{"pane": "omp-one", "cwd": "/projects/other"}, {"pane": "omp-two", "cwd": "/projects/another"}],
+        )
+        self.process.side_effect = [
+            tern_omp_process("/projects/other"),
+            tern_omp_process("/projects/another"),
+        ]
+        result = dispatch.dispatch_handoff(self.cwd, self.prompt)
+        self.assertEqual((result["method"], result["block_id"]), ("reuse-omp", "omp-one"))
+        self.run.assert_called_once_with("/tools/tern", ["send", "omp-one", "paste", self.prompt])
+
+    def test_idle_shell_launch_quotes_cwd_and_auto_enter_submits(self) -> None:
+        peer = {"id": "peer-id", "live": True, "exited": None}
+        self.inspect.return_value = tern_info([TERN_SOURCE, peer], [{"pane": "peer-id"}])
+        self.process.return_value = TERN_IDLE_PROCESS
+        cwd = "/projects/my app"
+        result = dispatch.dispatch_handoff(cwd, self.prompt, auto_enter=True)
+        self.assertEqual(result["method"], "reuse-shell")
+        self.assertEqual(self.run.call_args_list, [
+            call("/tools/tern", ["send", "peer-id", "paste", "cd '/projects/my app' && omp"]),
+            call("/tools/tern", ["send", "peer-id", "keys", "enter"]),
+            call("/tools/tern", ["send", "peer-id", "paste", self.prompt]),
+            call("/tools/tern", ["send", "peer-id", "keys", "enter"]),
+        ])
+        self.wait.assert_called_once_with("/tools/tern", "peer-id")
+        self.run_json.assert_not_called()
+
+    def test_idle_shell_excludes_exited_non_live_omp_and_child_mismatch(self) -> None:
+        live_block = {"id": "peer-id", "live": True, "exited": None}
+        mismatched = {
+            "foreground": {"name": "bash", "argv": ["bash", "/opt/pyenv/libexec/pyenv-rehash"], "pid": 101},
+            "child": {"name": "zsh", "argv": ["/bin/zsh"], "pid": 100},
+        }
+        matching = {"foreground": {"name": "zsh", "pid": 100}, "child": {"pid": 100}}
+        cases = (
+            ("child mismatch", live_block, None, mismatched, False),
+            ("exited", {"id": "peer-id", "live": True, "exited": 0}, None, matching, False),
+            ("not live", {"id": "peer-id", "live": False, "exited": None}, None, matching, False),
+            ("pane exited", live_block, {"pane": "peer-id", "exited": 0}, matching, False),
+            ("omp pane", live_block, {"pane": "peer-id", "omp_session_file": "/tmp/s"}, matching, False),
+            ("non shell", live_block, None, {"foreground": {"name": "vim", "pid": 100}}, False),
+            ("matching shell", live_block, None, matching, True),
+        )
+        for label, block, pane_info, process, expected in cases:
+            with self.subTest(label=label):
+                self.assertEqual(dispatch.is_tern_idle_shell(block, pane_info, process), expected)
+
+    def test_non_idle_shell_falls_through_to_split(self) -> None:
+        peer = {"id": "peer-id", "live": True, "exited": None}
+        self.inspect.return_value = tern_info(
+            [TERN_SOURCE, peer], [{"pane": "source-id", "cols": 160, "width": 1600, "height": 900}],
+        )
+        self.process.return_value = {
+            "foreground": {"name": "bash", "argv": ["bash", "/opt/pyenv/libexec/pyenv-rehash"], "pid": 101},
+            "child": {"name": "zsh", "argv": ["/bin/zsh"], "pid": 100},
+        }
+        self.run_json.return_value = {"block": "new-id"}
+        result = dispatch.dispatch_handoff(self.cwd, self.prompt)
+        self.assertEqual((result["method"], result["block_id"]), ("split", "new-id"))
+
+    def test_auto_split_uses_tern_pixel_size_and_cols(self) -> None:
+        cases = (
+            ({"cols": 160, "width": 1600, "height": 900}, "right", "right"),
+            ({"cols": 120, "width": 1600, "height": 900}, "below", "down"),
+            ({"cols": 180, "width": 800, "height": 1200}, "below", "down"),
+            ({"cols": 180, "width": 1600, "height": 1600}, "below", "down"),
+        )
+        for pane, expected_direction, tern_dir in cases:
+            with self.subTest(pane=pane):
+                self.inspect.return_value = tern_info([TERN_SOURCE], [{"pane": "source-id", **pane}])
+                self.run_json.reset_mock()
+                self.run_json.return_value = {"block": "new-id"}
+                self.wait.reset_mock()
+                result = dispatch.dispatch_handoff(self.cwd, self.prompt)
+                self.assertEqual(result["backend"], "tern")
+                self.assertEqual(result["method"], "split")
+                self.assertEqual(result["block_id"], "new-id")
+                self.assertEqual(result["split_direction"], expected_direction)
+                self.assertEqual(result["source_size"]["width_px"], pane["width"])
+                self.assertEqual(result["source_size"]["height_px"], pane["height"])
+                self.run_json.assert_called_once_with(
+                    "/tools/tern", ["split", "source-id", tern_dir, "--cwd", self.cwd],
+                )
+                self.wait.assert_called_once_with("/tools/tern", "new-id")
+
+    def test_explicit_split_direction_maps_to_tern_and_validates_new_id(self) -> None:
+        cases = (
+            ("below", "down", {"block": 42}, "42"),
+            ("right", "right", {"pane": "pane-id"}, "pane-id"),
+            ("right", "right", {"id": "id-id"}, "id-id"),
+        )
+        for direction, tern_dir, split_response, target_id in cases:
+            with self.subTest(direction=direction, split_response=split_response):
+                self.inspect.return_value = tern_info([TERN_SOURCE], [{"pane": "source-id"}])
+                self.run_json.reset_mock()
+                self.run_json.return_value = split_response
+                result = dispatch.dispatch_handoff(self.cwd, self.prompt, direction=direction)
+                self.assertEqual(
+                    (result["method"], result["block_id"], result["split_direction"]),
+                    ("split", target_id, direction),
+                )
+                self.assertIsNone(result["source_size"])
+                self.run_json.assert_called_once_with(
+                    "/tools/tern", ["split", "source-id", tern_dir, "--cwd", self.cwd],
+                )
+
+    def test_split_missing_or_source_pane_id_is_rejected(self) -> None:
+        for split_response in ({}, {"block": "source-id"}, {"block": ""}):
+            with self.subTest(split_response=split_response):
+                self.inspect.return_value = tern_info([TERN_SOURCE], [{"pane": "source-id"}])
+                self.run_json.return_value = split_response
+                self.run.reset_mock()
+                with self.assertRaisesRegex(dispatch.DispatchError, "Tern did not return the new pane ID"):
+                    dispatch.dispatch_handoff(self.cwd, self.prompt, direction="right")
+                self.run.assert_not_called()
+
+    def test_left_and_above_are_rejected_before_contacting_tern(self) -> None:
+        for direction in ("above", "left"):
+            with self.subTest(direction=direction):
+                with self.assertRaisesRegex(dispatch.DispatchError, "Tern only supports split directions"):
+                    dispatch.dispatch_handoff(self.cwd, self.prompt, direction=direction)
+                with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
+                    dispatch.DispatchError, "Tern only supports split directions",
+                ):
+                    dispatch.dispatch_tern_handoff(self.cwd, self.prompt, direction=direction)
+        self.find.assert_not_called()
+        self.inspect.assert_not_called()
+        self.run_json.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "Invalid split direction"):
+            dispatch.dispatch_handoff(self.cwd, self.prompt, direction="up")
+
+    def test_split_wait_prompt_success_and_failure_fallback(self) -> None:
+        for failure in (False, True):
+            with self.subTest(failure=failure):
+                self.inspect.return_value = tern_info([TERN_SOURCE], [{"pane": "source-id"}])
+                self.run_json.reset_mock()
+                self.run_json.return_value = {"block": "new-id"}
+                self.run.reset_mock()
+                self.sleep.reset_mock()
+                calls = []
+
+                def fake_run(tern_bin, args, timeout=5.0):
+                    calls.append((tern_bin, args, timeout))
+                    if failure and args[0] == "wait":
+                        raise subprocess.CalledProcessError(1, "tern")
+
+                self.run.side_effect = fake_run
+                result = dispatch.dispatch_handoff(self.cwd, self.prompt, direction="right")
+                self.assertEqual(result["method"], "split")
+                if failure:
+                    self.sleep.assert_called_once_with(0.5)
+                else:
+                    self.sleep.assert_not_called()
+                self.assertEqual(calls[0], (
+                    "/tools/tern", ["wait", "new-id", "--until", "prompt", "--timeout", "5"], 6.0,
+                ))
+                self.assertEqual(calls[1:], [
+                    ("/tools/tern", ["send", "new-id", "paste", "omp"], 5.0),
+                    ("/tools/tern", ["send", "new-id", "keys", "enter"], 5.0),
+                    ("/tools/tern", ["send", "new-id", "paste", self.prompt], 5.0),
+                ])
+
+    def test_dispatch_requires_pane_cli_and_live_session(self) -> None:
+        with patch.dict(os.environ, {"TERM_PROGRAM": "Tern"}, clear=True), self.assertRaisesRegex(
+            dispatch.DispatchError, "TERN_PANE is required",
+        ):
+            dispatch.dispatch_handoff(self.cwd, self.prompt)
+        self.find.assert_not_called()
+        self.find.return_value = None
+        with self.assertRaisesRegex(dispatch.DispatchError, "Tern CLI was not found"):
+            dispatch.dispatch_handoff(self.cwd, self.prompt)
+        self.inspect.assert_not_called()
+        self.find.return_value = "/tools/tern"
+        for info in (
+            {"sessions": [], "panes": []},
+            tern_info([TERN_SOURCE], [], session_id=None),
+        ):
+            with self.subTest(info=info):
+                self.inspect.return_value = info
+                with self.assertRaisesRegex(dispatch.DispatchError, "Tern could not resolve the session"):
+                    dispatch.dispatch_handoff(self.cwd, self.prompt)
+                self.process.assert_not_called()
+                self.run.assert_not_called()
+
+    def test_wait_timeout_does_not_send_prompt(self) -> None:
+        peer = {"id": "peer-id", "live": True, "exited": None}
+        self.inspect.return_value = tern_info([TERN_SOURCE, peer], [{"pane": "peer-id"}])
+        self.process.return_value = TERN_IDLE_PROCESS
+        self.wait.side_effect = dispatch.DispatchError("omp did not start in Tern pane peer-id")
+        cwd = "/projects/my app"
+        with self.assertRaisesRegex(dispatch.DispatchError, "omp did not start"):
+            dispatch.dispatch_handoff(cwd, self.prompt, auto_enter=True)
+        self.assertEqual(self.run.call_args_list, [
+            call("/tools/tern", ["send", "peer-id", "paste", "cd '/projects/my app' && omp"]),
+            call("/tools/tern", ["send", "peer-id", "keys", "enter"]),
+        ])
+
+
+class WaitForTernOmpTests(unittest.TestCase):
+    def test_native_session_file_returns_immediately(self) -> None:
+        with patch.object(
+            dispatch, "inspect_tern",
+            return_value={"panes": [{"pane": "pane-id", "omp_session_file": "/tmp/session"}]},
+        ) as inspect, patch.object(
+            dispatch, "get_pane_process",
+        ) as process, patch.object(
+            dispatch.time, "monotonic", return_value=0.0,
+        ), patch.object(dispatch.time, "sleep") as sleep:
+            dispatch.wait_for_tern_omp("tern", "pane-id", timeout=1.0)
+        inspect.assert_called_once_with("tern", timeout=1.0)
+        process.assert_not_called()
+        sleep.assert_not_called()
+
+    def test_plain_omp_returns_after_grace_and_resets_if_process_exits(self) -> None:
+        clock = [0.0]
+
+        def monotonic() -> float:
+            return clock[0]
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        omp_proc = tern_omp_process("/projects/my-app")
+        processes = [omp_proc, TERN_IDLE_PROCESS] + [omp_proc] * 20
+        with patch.object(
+            dispatch, "inspect_tern", return_value={"panes": [{"pane": "pane-id"}]},
+        ), patch.object(
+            dispatch, "get_pane_process", side_effect=processes,
+        ), patch.object(
+            dispatch.time, "monotonic", side_effect=monotonic,
+        ), patch.object(
+            dispatch.time, "sleep", side_effect=sleep,
+        ) as sleep_mock:
+            dispatch.wait_for_tern_omp("tern", "pane-id", timeout=10.0, plain_grace=2.5)
+        self.assertEqual(clock[0], 3.0)
+        self.assertEqual(sleep_mock.call_count, 12)
+
+    def test_timeout_raises_and_does_not_send_prompt(self) -> None:
+        clock = [0.0]
+
+        def monotonic() -> float:
+            return clock[0]
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        with patch.object(
+            dispatch, "inspect_tern", return_value={"panes": []},
+        ), patch.object(
+            dispatch, "get_pane_process", return_value=TERN_IDLE_PROCESS,
+        ), patch.object(
+            dispatch.time, "monotonic", side_effect=monotonic,
+        ), patch.object(
+            dispatch.time, "sleep", side_effect=sleep,
+        ), self.assertRaisesRegex(
+            dispatch.DispatchError,
+            "omp did not start in Tern pane pane-id.*startup errors",
+        ):
+            dispatch.wait_for_tern_omp("tern", "pane-id", timeout=0.5)
+        self.assertEqual(clock[0], 0.5)
 
 
 class DispatchLogicTests(unittest.TestCase):
@@ -747,6 +1195,102 @@ class DispatchRexTests(MockedTestCase):
 
 
 class DispatchCommandTests(unittest.TestCase):
+    def test_tern_doctor_non_macos_reports_ready_without_rex_warnings(self) -> None:
+        info = tern_info(
+            [{"id": "source-id", "live": True, "exited": None}],
+            [{"pane": "source-id"}],
+            session_id=7,
+        )
+        with patch.dict(
+            os.environ, {"TERN_PANE": "source-id", "TERM_PROGRAM": "Tern"}, clear=True,
+        ), patch.object(
+            dispatch, "find_tern_bin", return_value="/tools/tern",
+        ) as find_tern, patch.object(
+            dispatch, "inspect_tern", return_value=info,
+        ) as inspect, patch.object(
+            dispatch, "is_macos", return_value=False,
+        ), patch.object(
+            dispatch, "find_rex_bin",
+        ) as find_rex, patch.object(
+            dispatch, "has_omp", return_value=True,
+        ), patch.object(
+            dispatch, "selected_agy_model", return_value=None,
+        ), patch.object(
+            dispatch, "rex_agent_naming_enabled",
+        ) as naming, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(dispatch.main(["--doctor"]), 0)
+        report = json.loads(out.getvalue())
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["backend"], "tern")
+        self.assertTrue(report["checks"]["inside_tern_session"])
+        self.assertEqual(report["checks"]["tern_session"], "7")
+        self.assertEqual(report["warnings"], [])
+        find_tern.assert_called_once_with()
+        inspect.assert_called_once_with("/tools/tern")
+        find_rex.assert_not_called()
+        naming.assert_not_called()
+
+    def test_tern_doctor_reports_missing_cli_or_non_live_pane(self) -> None:
+        cases = (
+            (
+                {"TERN_PANE": "source-id"},
+                "/tools/tern",
+                tern_info([{"id": "other-id", "live": True, "exited": None}]),
+                "live Tern pane",
+            ),
+            (
+                {"TERN_PANE": "source-id"},
+                None,
+                tern_info([{"id": "source-id", "live": True, "exited": None}]),
+                "Tern CLI was not found",
+            ),
+            (
+                {"TERN_PANE": "source-id"},
+                "/tools/tern",
+                tern_info([{"id": "source-id", "live": False, "exited": None}]),
+                "live Tern pane",
+            ),
+            (
+                {"TERN_PANE": "source-id"},
+                "/tools/tern",
+                tern_info([{"id": "source-id", "live": True, "exited": 0}]),
+                "live Tern pane",
+            ),
+            (
+                {"TERM_PROGRAM": "Tern"},
+                "/tools/tern",
+                tern_info([{"id": "source-id", "live": True, "exited": None}]),
+                "live Tern pane",
+            ),
+        )
+        for env, tern_bin, info, expected_warning in cases:
+            with self.subTest(env=env, tern_bin=tern_bin, info=info):
+                with patch.dict(os.environ, env, clear=True), patch.object(
+                    dispatch, "find_tern_bin", return_value=tern_bin,
+                ), patch.object(
+                    dispatch, "inspect_tern", return_value=info,
+                ) as inspect, patch.object(
+                    dispatch, "is_macos", return_value=False,
+                ), patch.object(
+                    dispatch, "has_omp", return_value=True,
+                ), patch.object(
+                    dispatch, "selected_agy_model", return_value=None,
+                ), patch.object(
+                    dispatch, "rex_agent_naming_enabled",
+                ) as naming, redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(dispatch.main(["--doctor"]), 0)
+                report = json.loads(out.getvalue())
+                self.assertFalse(report["ok"])
+                self.assertEqual(report["backend"], "tern")
+                self.assertFalse(report["checks"]["inside_tern_session"])
+                warnings = "\n".join(report["warnings"])
+                self.assertIn(expected_warning, warnings)
+                self.assertNotIn("requires macOS", warnings)
+                self.assertNotIn("Agent Session Naming", warnings)
+                naming.assert_not_called()
+                if tern_bin is None:
+                    inspect.assert_not_called()
+
     def test_doctor_falls_back_to_interactive_shell_and_report_warnings(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)

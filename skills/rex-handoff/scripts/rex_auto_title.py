@@ -52,6 +52,10 @@ def auto_title_enabled() -> bool:
     }
 
 
+def in_tern_terminal() -> bool:
+    return (os.environ.get("TERM_PROGRAM") or "").strip().lower() == "tern"
+
+
 def resolve_dir_labels(cwd: str, home: str | None = None) -> tuple[str | None, str]:
     directory = Path(os.path.abspath(Path(cwd).expanduser()))
     try:
@@ -188,6 +192,8 @@ def read_agy_title(conversation_id: str, agy_dir: Path | None = None) -> str:
 
 
 def sync_agy_title_bg(conversation_id: str, cwd: str | None = None, retries: int = 0) -> None:
+    if in_tern_terminal():
+        return
     expected_session_id = os.environ.get("REX_SESSION") or None
     block_id = os.environ.get("REX_BLOCK")
     if not is_macos() or not auto_title_enabled() or not block_id:
@@ -230,6 +236,8 @@ def sync_agy_title_bg(conversation_id: str, cwd: str | None = None, retries: int
 
 
 def sync_shell_cwd(cwd: str) -> None:
+    if in_tern_terminal():
+        return
     expected_session_id = os.environ.get("REX_SESSION") or None
     block_id = os.environ.get("REX_BLOCK")
     if not is_macos() or not auto_title_enabled() or not block_id:
@@ -307,7 +315,7 @@ def start_background_sync(event: dict, retries: int) -> None:
 
 def agy_hook(command: str) -> dict:
     response = {"decision": "stop"} if command == "agy-stop" else {}
-    if not is_macos() or not os.environ.get("REX_BLOCK"):
+    if in_tern_terminal() or not is_macos() or not os.environ.get("REX_BLOCK"):
         return response
 
     event = read_hook_event()

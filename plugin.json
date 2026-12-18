@@ -2,7 +2,7 @@
   "name": "rex-handoff",
   "displayName": "Rex Handoff",
   "version": "0.1.0",
-  "description": "Single-model planning in agy with adaptive Rex pane splitting, semi-auto handoff to omp, post-run review, and automatic Rex session/tab title sync on macOS.",
+  "description": "Single-model planning in agy with adaptive Rex (macOS) or Tern (cross-platform) pane splitting, semi-auto handoff to omp, post-run review, and automatic Rex session/tab title sync on macOS (Tern manages its own titles natively).",
   "author": {
     "name": "HarryWang29",
     "url": "https://github.com/HarryWang29"

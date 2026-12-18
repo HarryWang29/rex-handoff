@@ -1,6 +1,6 @@
 ---
 name: rex-handoff
-description: Use to plan a handoff and dispatch to omp, review omp changes, or run the environment doctor in Rex. 用于规划交接、派发给 omp、初审 omp 改动或诊断 Rex 环境。
+description: Use to plan a handoff and dispatch to omp, review omp changes, or run the environment doctor in Rex or Tern. 用于在 Rex 或 Tern 中规划交接、派发给 omp、初审 omp 改动或诊断终端环境。
 ---
 
 # Rex Handoff
@@ -10,7 +10,7 @@ description: Use to plan a handoff and dispatch to omp, review omp changes, or r
 - 在 `agy` 用当前单模型澄清需求、探索代码、制定方案、写交接和初审结果。通过 `omp` 实施。此流程禁止调用 `invoke_subagent`、`define_subagent`、`run_workflow` 或 `swarm`。
 - 方案、交接和初审之前，读取仓库内存在且适用的 `AGENTS.md`、`CLAUDE.md`、`.omp/AGENTS.md`、`.omp/RULES.md`、`.claude/rules/`，以及目标目录各级 `AGENTS.md`。对照同类模块，沿用仓库的分层、命名、边界校验与检查命令。
 - 把 Handoff 和 Result 临时文档写入 `/tmp/`。提交、推送、创建 PR 和改写 Git 历史需要用户明确授权。
-- 相对于这份 `SKILL.md` 解析 `./scripts/dispatch_handoff.py` 和 `./scripts/rex_auto_title.py`。命令的 `Cwd` 可设为 Skill 目录，脚本的 `--cwd` 传入实际项目工作区。调度脚本的每次调用（含 `--doctor`）都在 `run_command` 中设置 `BypassSandbox: true`。默认只预填 `omp` 提示，等用户按回车。
+- 相对于这份 `SKILL.md` 解析 `./scripts/dispatch_handoff.py` 和 `./scripts/rex_auto_title.py`。命令的 `Cwd` 可设为 Skill 目录，脚本的 `--cwd` 传入实际项目工作区。脚本会自动识别 Rex 与 Tern 终端后端。调度脚本的每次调用（含 `--doctor`）都在 `run_command` 中设置 `BypassSandbox: true`。默认只预填 `omp` 提示，等用户按回车。
 
 ## Phase 1 — Dispatch Task to omp
 
@@ -25,7 +25,7 @@ description: Use to plan a handoff and dispatch to omp, review omp changes, or r
    5. **约束与授权** — 适用的仓库规范、用户授权、禁止触碰的文件或行为。
    6. **验证与结果回写** — 主控运行的准确命令、预期结果、Result 的绝对路径，以及文件清单、检查结果与限制的报告要求。
 
-4. **发到 omp。** 在 Skill 目录运行下列命令，将路径替换为第 3 步的绝对路径，将 `--scale` 设为第 2 步的结果，中文用 `--lang zh`，英文用 `--lang en`。保持默认的 `task` Profile 选择，用户明确指定 `omp` 模型标签时可传 `--model-tag`。用户明确指定分屏方向时可传 `--direction below|right|above|left`（默认 `auto`）。
+4. **发到 omp。** 在 Skill 目录运行下列命令，将路径替换为第 3 步的绝对路径，将 `--scale` 设为第 2 步的结果，中文用 `--lang zh`，英文用 `--lang en`。保持默认的 `task` Profile 选择，用户明确指定 `omp` 模型标签时可传 `--model-tag`。用户明确指定分屏方向时可传 `--direction`：Rex 支持 `below|right|above|left`，Tern 支持 `auto|below|right`（默认 `auto`，不支持 `above` 与 `left`）。
 
    ```sh
    python3 ./scripts/dispatch_handoff.py --cwd /path/to/my-app \
@@ -38,11 +38,11 @@ description: Use to plan a handoff and dispatch to omp, review omp changes, or r
 
 ## Phase 2 — Review omp Output
 
-1. 读取本次 `/tmp/handoff-result-*.md`，查看实际工作区的 `git status --short --branch`、`git diff` 和 `git diff --cached`，并打开相关未跟踪文件。若 `omp` 使用独立分支，也按交接基线检查该分支的提交差异。结果缺失、报错或与 Git 状态冲突时，再用 `rex capture -s <session> -b <block> --trim` 查看目标面板。
+1. 读取本次 `/tmp/handoff-result-*.md`，查看实际工作区的 `git status --short --branch`、`git diff` 和 `git diff --cached`，并打开相关未跟踪文件。若 `omp` 使用独立分支，也按交接基线检查该分支的提交差异。结果缺失、报错或与 Git 状态冲突时，再用 `rex capture -s <session> -b <block> --trim`（Tern 下用 `tern capture <block> --surfaces`）查看目标面板。
 2. 逐项对照 Handoff、仓库规则和实际改动。核对验收行为与边界情况，区分已有改动与本轮实施。把验证结果归因到实际执行者，指出交接内覆盖不足、冗余或超范围的低价值测试（如过度 mock、重复断言或测试内部实现细节）、回归、越界改动或未通过的检查。
 3. 用用户语言汇报发现、相关文件和行号、验证情况与剩余决策，并提示用户在 VS Code 里终审实际 Diff。
 
 ## Setup & Diagnostics
 
-- 在 Skill 目录运行 `python3 ./scripts/dispatch_handoff.py --doctor`，为该 `run_command` 设置 `BypassSandbox: true`。根据 `checks` 与 `warnings` 汇报环境状态。使用 Rex 启动 `agy`，在 `/model` 选择一个模型，关闭 Rex 的 Agent Session Naming，以便目录会话标题由本插件同步。
+- 在 Skill 目录运行 `python3 ./scripts/dispatch_handoff.py --doctor`，为该 `run_command` 设置 `BypassSandbox: true`。根据 `checks` 与 `warnings` 汇报环境状态。使用 Rex 或 Tern 启动 `agy`，在 `/model` 选择一个模型。Rex 路径要求 macOS，并需关闭 Rex 的 Agent Session Naming，以便目录会话标题由本插件同步；Tern 原生管理会话与面板标题，无需额外配置，标题 hooks 在 Tern 中保持静默。Tern 通过 `TERN_PANE` 提供当前面板，可用 `TERN_EXE` 指定 CLI 路径。
 - 在 Skill 目录运行 `python3 ./scripts/rex_auto_title.py print-zsh-hook` 可生成可选的 Zsh 片段。用户可将输出粘贴进自己的 `~/.zshrc`，让切换目录时也同步标题。命令只打印内容。
